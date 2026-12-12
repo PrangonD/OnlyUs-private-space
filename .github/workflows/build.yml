@@ -9,6 +9,8 @@ jobs:
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v6
       - name: Locate and extract Android source
@@ -141,6 +143,22 @@ jobs:
             cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/output/OnlyUs-debug.apk"
             "$signer" verify --verbose "$GITHUB_WORKSPACE/output/OnlyUs-debug.apk"
           fi
+      - name: Read app version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 - <<'PYTHON'
+          import re
+          from pathlib import Path
+          text = Path('source/app/build.gradle').read_text()
+          match = re.search(r"""versionName\s+['"]([0-9]+\.[0-9]+\.[0-9]+)['"]""", text)
+          if not match:
+              raise SystemExit("Cannot find app versionName")
+          print(match.group(1))
+          PYTHON
+          )"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Upload APK
         uses: actions/upload-artifact@v6
         with:
@@ -148,3 +166,44 @@ jobs:
           path: output/*.apk
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    name: Publish APK to GitHub Releases
+    needs: android
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified APK
+        uses: actions/download-artifact@v7
+        with:
+          name: OnlyUs-Android-APK
+          path: release-apk
+      - name: Publish release automatically
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ needs.android.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(release-apk/*.apk)
+          if [[ ${#apks[@]} -ne 1 ]]; then
+            echo "Expected exactly one APK; found ${#apks[@]}."
+            exit 1
+          fi
+          tag="v${APP_VERSION}-build.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          asset="release-apk/OnlyUs-v${APP_VERSION}.apk"
+          signing="Debug-signed APK. Not compatible with updates signed using a different key."
+          if [[ "${apks[0]}" == *-release.apk ]]; then
+            signing="Release-signed APK."
+          fi
+          mv -- "${apks[0]}" "$asset"
+          gh release create "$tag" "$asset" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "OnlyUs v${APP_VERSION} (build ${GITHUB_RUN_NUMBER})" \
+            --notes "Automatically built and tested. $signing" \
+            --latest
