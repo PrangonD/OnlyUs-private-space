@@ -109,12 +109,13 @@ jobs:
           mkdir -p test-classes
           curl --fail --location --retry 3 --silent --show-error https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/onlyus-json.jar"
           p=app/src/main/java/com/onlyus/direct
-          javac -cp "$RUNNER_TEMP/onlyus-json.jar" -d test-classes "$p"/{RoomServer,RoomCode,DashboardModel,WatchHistory,MusicLinks,MusicPlaylists,CoupleGame,ChessGame,GameHistory,VentProtocol,TimelineModel,ReminderModel,BackupCrypto,BackupData,ThemePalette}.java test/*.java
-          for t in DashboardModelTest RoomServerTest WatchQueueTest MusicTest GameTest VentTest TimelineTest ReminderTest BackupTest ThemePaletteTest; do
+          javac -cp "$RUNNER_TEMP/onlyus-json.jar" -d test-classes "$p"/{RoomServer,RoomCode,DashboardModel,WatchHistory,MusicLinks,MusicPlaylists,CoupleGame,ChessGame,GameHistory,VentProtocol,TimelineModel,ReminderModel,BackupCrypto,BackupData,ThemePalette,MediaEndJournal,ReleaseUpdate}.java test/*.java
+          for t in DashboardModelTest RoomServerTest WatchQueueTest MusicTest GameTest VentTest TimelineTest ReminderTest BackupTest ThemePaletteTest MediaEndJournalTest ReleaseUpdateTest; do
             java -cp "test-classes:$RUNNER_TEMP/onlyus-json.jar" "com.onlyus.direct.$t"
           done
           node test/PartnerLinkTest.cjs
           node test/InvitationTest.cjs
+          node test/MediaTransportEndTest.cjs
           node test/YouTubeSyncTest.cjs
       - name: Build APK (optional original signing)
         working-directory: source
