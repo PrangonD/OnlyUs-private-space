@@ -10,22 +10,75 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - name: Extract Android source
+      - uses: actions/checkout@v6
+      - name: Locate and extract Android source
+        shell: bash
         run: |
-          mkdir source
-          unzip -q OnlyUs_Source.zip -d source
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import io, pathlib, shutil, sys, zipfile
+          from pathlib import Path, PurePosixPath
+          root = Path.cwd()
+          candidates = sorted(
+              (p for p in root.rglob('*') if p.is_file() and p.suffix.lower() == '.zip'
+               and '.git' not in p.relative_to(root).parts),
+              key=lambda p: (p.name.lower() != 'onlyus_source.zip', str(p)))
+          print('ZIP candidates:', [str(p.relative_to(root)) for p in candidates], flush=True)
+
+          def extract_project(z, description, depth=0):
+              files = z.namelist()
+              matches = [n for n in files if n == 'app/build.gradle' or n.endswith('/app/build.gradle')]
+              for match in matches:
+                  prefix = match[:-len('app/build.gradle')]
+                  if prefix + 'settings.gradle' not in files or prefix + 'build.gradle' not in files:
+                      continue
+                  target = root / 'source'
+                  target.mkdir(exist_ok=True)
+                  for entry in z.infolist():
+                      if not entry.filename.startswith(prefix) or entry.is_dir():
+                          continue
+                      relative = PurePosixPath(entry.filename[len(prefix):])
+                      if relative.is_absolute() or '..' in relative.parts:
+                          raise ValueError('Unsafe archive path')
+                      dest = target.joinpath(*relative.parts)
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      with z.open(entry) as inp, dest.open('wb') as out:
+                          shutil.copyfileobj(inp, out)
+                  print('Android source extracted from:', description, flush=True)
+                  return True
+              if depth < 2:
+                  for entry in z.infolist():
+                      if entry.filename.lower().endswith('.zip') and entry.file_size < 100 * 1024 * 1024:
+                          try:
+                              with zipfile.ZipFile(io.BytesIO(z.read(entry))) as nested:
+                                  if extract_project(nested, description + ' -> ' + entry.filename, depth + 1):
+                                      return True
+                          except zipfile.BadZipFile:
+                              pass
+              return False
+
+          for candidate in candidates:
+              try:
+                  with zipfile.ZipFile(candidate) as archive:
+                      if extract_project(archive, str(candidate.relative_to(root))):
+                          sys.exit(0)
+              except zipfile.BadZipFile:
+                  print('Not a valid ZIP:', candidate.name)
+          sys.exit('No Android source found. Upload OnlyUs_Source.zip (not extracted) to the repository root.')
+          PYTHON
           test -f source/app/build.gradle
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - uses: gradle/actions/setup-gradle@v4
+          package-manager-cache: false
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
+          cache-disabled: true
       - name: Install Android SDK packages
         run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
       - name: Run Java and JavaScript regression tests
@@ -71,7 +124,7 @@ jobs:
             "$signer" verify --verbose "$GITHUB_WORKSPACE/output/OnlyUs-debug.apk"
           fi
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: OnlyUs-Android-APK
           path: output/*.apk
