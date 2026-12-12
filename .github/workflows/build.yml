@@ -1,0 +1,79 @@
+name: Build OnlyUs Android APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract Android source
+        run: |
+          mkdir source
+          unzip -q OnlyUs_Source.zip -d source
+          test -f source/app/build.gradle
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+      - name: Run Java and JavaScript regression tests
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-classes
+          curl --fail --location --retry 3 --silent --show-error https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/onlyus-json.jar"
+          p=app/src/main/java/com/onlyus/direct
+          javac -cp "$RUNNER_TEMP/onlyus-json.jar" -d test-classes "$p"/{RoomServer,RoomCode,DashboardModel,WatchHistory,MusicLinks,MusicPlaylists,CoupleGame,ChessGame,GameHistory,VentProtocol,TimelineModel,ReminderModel,BackupCrypto,BackupData,ThemePalette}.java test/*.java
+          for t in DashboardModelTest RoomServerTest WatchQueueTest MusicTest GameTest VentTest TimelineTest ReminderTest BackupTest ThemePaletteTest; do
+            java -cp "test-classes:$RUNNER_TEMP/onlyus-json.jar" "com.onlyus.direct.$t"
+          done
+          node test/PartnerLinkTest.cjs
+          node test/InvitationTest.cjs
+          node test/YouTubeSyncTest.cjs
+      - name: Build APK (optional original signing)
+        working-directory: source
+        shell: bash
+        env:
+          ONLYUS_KEYSTORE_B64: ${{ secrets.ONLYUS_KEYSTORE_B64 }}
+          ONLYUS_KEYSTORE_PASSWORD: ${{ secrets.ONLYUS_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          signer="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          if [[ -n "$ONLYUS_KEYSTORE_B64" && -n "$ONLYUS_KEYSTORE_PASSWORD" ]]; then
+            umask 077
+            key="$RUNNER_TEMP/onlyus-release.p12"
+            trap 'rm -f "$key"' EXIT
+            printf '%s' "$ONLYUS_KEYSTORE_B64" | base64 --decode > "$key"
+            gradle --no-daemon :app:assembleRelease
+            "$ANDROID_HOME/build-tools/34.0.0/zipalign" -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/onlyus-aligned.apk"
+            "$signer" sign --ks "$key" --ks-type PKCS12 --ks-pass env:ONLYUS_KEYSTORE_PASSWORD --key-pass env:ONLYUS_KEYSTORE_PASSWORD --out "$GITHUB_WORKSPACE/output/OnlyUs-release.apk" "$RUNNER_TEMP/onlyus-aligned.apk"
+            "$signer" verify --verbose "$GITHUB_WORKSPACE/output/OnlyUs-release.apk"
+          elif [[ -n "$ONLYUS_KEYSTORE_B64" || -n "$ONLYUS_KEYSTORE_PASSWORD" ]]; then
+            echo "Both signing secrets must be set together."
+            exit 1
+          else
+            gradle --no-daemon :app:assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/output/OnlyUs-debug.apk"
+            "$signer" verify --verbose "$GITHUB_WORKSPACE/output/OnlyUs-debug.apk"
+          fi
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OnlyUs-Android-APK
+          path: output/*.apk
+          if-no-files-found: error
+          retention-days: 14
